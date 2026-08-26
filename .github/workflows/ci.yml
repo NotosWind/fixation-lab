@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  FASTEMBED_CACHE_PATH: .fastembed_cache
+  DEEPEVAL_TELEMETRY_OPT_OUT: "YES"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Cache the embedding model
+        uses: actions/cache@v4
+        with:
+          path: .fastembed_cache
+          key: fastembed-bge-small-en-v1.5
+
+      - run: pip install -e ".[eval,dev]"
+
+      - name: Lint
+        run: ruff check .
+
+      # No secrets, no services. The eval suite replays the cassettes committed
+      # in runs/ and recomputes every number the README reports, including the
+      # assertion that the counter-measures beat the naive agent.
+      - name: Test and evaluate
+        run: pytest -q
