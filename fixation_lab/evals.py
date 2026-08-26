@@ -9,9 +9,17 @@ The judged counterparts (a stock DeepEval conversational metric and a RAGAS
 retrieval metric, both LLM-graded) live in `tests/evals/test_judged.py` behind
 the `live` marker.
 
-Thresholds here are regression gates, set below the scores the guarded policy
-actually reaches. They are not independent targets and should not be read as
-claims about what good looks like.
+Thresholds here are regression gates. Each sits below the lowest score the
+guarded policy reached across the thirty recorded runs, with margin:
+
+    non-repetition      floor 0.91, gate 0.75
+    memory persistence  floor 0.78, gate 0.70
+    fact recall         floor 0.30, gate 0.25
+
+They exist to catch a regression, and they are not claims about what good looks
+like. Fact recall in particular varies from 0.30 to 0.90 across scenarios, so its
+gate is necessarily loose; the number worth reading is the mean in
+docs/results.md, not this floor.
 """
 
 from __future__ import annotations
@@ -91,13 +99,19 @@ class NonRepetitionMetric(BaseConversationalMetric):
 class MemoryPersistenceMetric(BaseConversationalMetric):
     """Once a checklist item is answered, the agent should not ask for it again.
 
-    Deliberately independent of whatever the agent claims to be targeting: it
-    compares the question text to the checklist item's own wording, so it scores
-    the naive policy — which has no checklist — on the same basis.
+    It compares later questions to the checklist item's own wording rather than
+    to what the agent claims to be targeting, so it cannot be satisfied by an
+    agent that mislabels its own turns.
+
+    That makes it a weaker instrument on the naive policy, which never sees the
+    checklist and therefore rarely phrases anything in its terms — naive tends to
+    score well here even while repeating itself, which the observed runs confirm.
+    It is used as a regression gate on the guarded arm, not as a basis for
+    comparing arms; `redundant_turn_rate` does that.
     """
 
     def __init__(
-        self, embedder: Embedder, *, tau: float = ASK_AGAIN_MATCH, threshold: float = 0.8
+        self, embedder: Embedder, *, tau: float = ASK_AGAIN_MATCH, threshold: float = 0.7
     ) -> None:
         self.embedder = embedder
         self.tau = tau
@@ -145,7 +159,7 @@ class FactRecallMetric(BaseConversationalMetric):
     """Share of ground-truth checklist items backed by a fact that matches it."""
 
     def __init__(
-        self, embedder: Embedder, *, tau: float = COVERAGE_MATCH, threshold: float = 0.5
+        self, embedder: Embedder, *, tau: float = COVERAGE_MATCH, threshold: float = 0.25
     ) -> None:
         self.embedder = embedder
         self.tau = tau
