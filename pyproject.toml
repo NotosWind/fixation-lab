@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fixation-lab"
+version = "0.1.0"
+description = "Measuring and fixing conversational fixation in a LangGraph agent with Qdrant-backed memory"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Vladislav Zabelin" }]
+
+dependencies = [
+    "langgraph>=1.2,<2",
+    "qdrant-client>=1.15,<2",
+    "fastembed>=0.8,<0.9",
+    "numpy>=2.0",
+    # openai is the client for any OpenAI-compatible endpoint, DeepSeek included.
+    # Capped below 2 because deepeval and ragas both still require the 1.x line.
+    "openai>=1.100,<2",
+    "anthropic>=1.0,<2",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+eval = [
+    "deepeval>=4.2,<5",
+    "ragas>=0.4.3,<0.5",
+    # ragas 0.4.3 imports langchain_community.chat_models.vertexai at module load.
+    # That module was removed in langchain-community 0.4. Without this pin, importing
+    # ragas raises ModuleNotFoundError before any metric can run.
+    "langchain-community>=0.3.31,<0.4",
+]
+trace = ["langfuse>=4.0,<5"]
+dev = ["pytest>=8", "ruff>=0.14"]
+
+[project.scripts]
+fixation-lab = "fixation_lab.run:main"
+
+[tool.setuptools.packages.find]
+include = ["fixation_lab*"]
+
+[tool.setuptools.package-data]
+fixation_lab = ["scenarios/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live: needs an LLM API key; judged metrics only. Deselected by default.",
+]
+addopts = "-m 'not live' --strict-markers"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]

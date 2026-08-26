@@ -1,0 +1,10 @@
+# Only needed for live recording runs. The test suite uses an in-process Qdrant
+# and never talks to this container.
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.15.1
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - ./qdrant_storage:/qdrant/storage
