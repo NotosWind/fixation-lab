@@ -1,0 +1,35 @@
+{
+  "id": "queue-backlog",
+  "title": "Notification queue backlog from a poison message",
+  "brief": "The notification job queue grew to four hundred thousand messages overnight and nobody noticed until morning.",
+  "human_turns": [
+    "This one is embarrassing because it ran all night. The notification queue backed up to about four hundred thousand messages and we did not find out until people came in the next morning.",
+    "There was no page. A product manager noticed at 08:50 that a welcome email from the previous evening had not arrived and asked in chat. That is how we found out.",
+    "Every notification queued after roughly 21:15 was late. Around sixty thousand users got emails and push notifications between eleven and thirteen hours after the event that triggered them. Two thousand of those were password reset links that had already expired by the time they arrived.",
+    "Only the notification worker fleet was stuck. The queue itself was healthy, the API was healthy, and nothing else consumed from that queue.",
+    "There was a release at 20:40 the previous evening. It added a new notification type for team invitations, with a template that referenced a field that is nullable in the database.",
+    "The first thing we did at 09:05 was scale the worker fleet from four to twenty. That did nothing at all, which is when we started actually reading logs instead of guessing.",
+    "We assumed the queue broker was throttling us, because we had had a broker incident two months earlier. Broker metrics showed publish and delivery both normal and no throttling events in the entire window. It was not the broker.",
+    "The real cause was one message. A team invitation with a null inviter name threw a template rendering error, the worker crashed, and the message went back on the queue head instead of to the dead letter queue. Every worker picked it up, crashed, and put it back.",
+    "We also wondered whether the email provider was rate limiting us, since we had raised send volume that week. Their dashboard showed our send rate at four percent of quota with zero rejections, so no.",
+    "We fixed it at 09:34 by deleting that one message by hand. The backlog drained in about eleven minutes once the workers stopped crashing.",
+    "There was no alert because we alert on queue depth over one hundred thousand, and the check was configured against the wrong queue name after a rename three months ago. It had been silently evaluating an empty queue ever since.",
+    "Follow-ups: fix the queue name in the alert and add a test that fails if an alert targets a queue that does not exist, cap redelivery at five attempts before dead-lettering, and treat template rendering errors as permanent failures rather than retryable ones."
+  ],
+  "ground_truth": {
+    "when-detected": "Nobody was paged; a product manager noticed a missing email and asked in chat at 08:50, roughly eleven hours after onset at 21:15.",
+    "user-impact": "About sixty thousand users received notifications eleven to thirteen hours late, including two thousand password reset links that had already expired.",
+    "blast-radius": "Only the notification worker fleet was affected; the queue broker, the API and every other consumer were healthy.",
+    "what-changed": "A release at 20:40 added a team invitation notification whose template referenced a nullable database field.",
+    "first-mitigation": "The worker fleet was scaled from four to twenty at 09:05, which had no effect.",
+    "ruled-out": "The queue broker and the email provider were both investigated and eliminated.",
+    "recovery": "The poison message was deleted by hand at 09:34 and the backlog drained in about eleven minutes.",
+    "detection-gap": "The queue depth alert pointed at a queue name that had been renamed three months earlier, so it had been evaluating an empty queue.",
+    "contributing": "A crashing worker returned the message to the head of the queue instead of dead-lettering it, so one message blocked the whole fleet.",
+    "follow-ups": "Fix the alert queue name and test that alerts target existing queues, cap redelivery at five attempts before dead-lettering, and treat template rendering errors as permanent failures."
+  },
+  "ruled_out": [
+    { "turn": 6, "text": "The queue broker was throttling the notification workers." },
+    { "turn": 8, "text": "The email provider was rate limiting our notification sends." }
+  ]
+}

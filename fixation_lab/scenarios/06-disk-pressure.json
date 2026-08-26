@@ -1,0 +1,35 @@
+{
+  "id": "disk-pressure",
+  "title": "Analytics node write failures from log volume exhaustion",
+  "brief": "A stateful analytics node filled its disk and stopped accepting writes for about two hours.",
+  "human_turns": [
+    "One of our analytics nodes stopped accepting writes for a bit over two hours on a Friday. It is a three node cluster and the other two kept working, so it was degraded rather than down.",
+    "We were alerted at 16:20 by ingest lag on the analytics pipeline. The disk itself crossed ninety percent at about 14:50, and there was a disk alert configured for that, but it goes to a channel nobody watches.",
+    "No end user impact. Internally, the dashboards that finance and growth use were about ninety minutes stale for the whole afternoon, and one scheduled export failed and had to be rerun on Monday.",
+    "Just that one node. The other two nodes in the cluster were at sixty percent disk and healthy. Nothing outside the analytics cluster was involved.",
+    "There was a change. On Wednesday somebody turned on debug logging for the query engine on that node to investigate a slow query, and did not turn it back off. Debug logging on that component writes about forty gigabytes a day.",
+    "First response at 16:25 was to delete old log files, which recovered maybe eight gigabytes and bought us twenty minutes before it filled again.",
+    "The first theory was that ingest volume had spiked, because we had onboarded a new event source that week. We checked the event counts and the new source was adding about two percent to daily volume. Ingest volume was not the problem.",
+    "The actual cause was the debug log file, which had grown to three hundred and eighty gigabytes because log rotation on that node is configured by file count rather than by total size, and the rotation interval is daily. Two days of debug logging was enough to fill the volume.",
+    "We also suspected a runaway compaction, since the storage engine had done a major compaction on Tuesday and those can temporarily double disk use. Compaction had finished on Tuesday evening and reclaimed its scratch space properly. Not compaction.",
+    "It was resolved at 18:35 by turning debug logging off and truncating the log file. The node caught up on its write backlog within about fifteen minutes after that.",
+    "Detection failed twice over. The disk pressure alert existed and fired at 14:50 into a deprecated channel, so nobody saw it, and we had no alert at all on log directory size or on a single file exceeding a threshold.",
+    "Follow-ups: route disk alerts to the on-call rotation and delete the deprecated channel, rotate logs by total size rather than file count, make debug logging expire automatically after four hours, and add a check that fails if any alert routes to a channel with no members."
+  ],
+  "ground_truth": {
+    "when-detected": "The team was alerted at 16:20 by ingest lag; a disk alert had fired at 14:50 into an unwatched channel.",
+    "user-impact": "No end user impact; internal dashboards were about ninety minutes stale all afternoon and one scheduled export failed.",
+    "blast-radius": "One analytics node of three; the other two were healthy at sixty percent disk and nothing outside the cluster was involved.",
+    "what-changed": "Debug logging was enabled on the query engine on Wednesday to investigate a slow query and never turned off, writing about forty gigabytes a day.",
+    "first-mitigation": "Old log files were deleted at 16:25, recovering about eight gigabytes and buying twenty minutes.",
+    "ruled-out": "An ingest volume spike from a newly onboarded event source and a runaway storage compaction were both investigated and eliminated.",
+    "recovery": "Debug logging was disabled and the log file truncated at 18:35; the node cleared its write backlog in about fifteen minutes.",
+    "detection-gap": "The disk pressure alert routed to a deprecated channel nobody watched, and there was no alert on log directory or single file size.",
+    "contributing": "Log rotation was configured by file count rather than total size, so a single debug log grew to three hundred and eighty gigabytes.",
+    "follow-ups": "Route disk alerts to the on-call rotation, rotate logs by total size, expire debug logging automatically after four hours, and fail any alert that routes to an empty channel."
+  },
+  "ruled_out": [
+    { "turn": 6, "text": "A spike in ingest volume from a new event source filled the disk." },
+    { "turn": 8, "text": "A runaway storage engine compaction consumed the disk space." }
+  ]
+}

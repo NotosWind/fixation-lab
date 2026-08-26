@@ -1,0 +1,35 @@
+{
+  "id": "cert-expiry",
+  "title": "Partner API integration down on an expired intermediate certificate",
+  "brief": "Calls to a partner settlement API started failing at 03:00 UTC and stayed broken for four hours.",
+  "human_turns": [
+    "Our settlement integration with a partner started rejecting every call at 03:00 UTC on a Sunday and stayed down until just after 07:00. Four hours.",
+    "The alert fired immediately, at 03:01, on integration error rate. The problem was that the on-call rotation had the wrong phone number for that week, so the page went nowhere until the secondary escalation at 06:40.",
+    "No customer-facing impact during the outage itself, because settlement is a batch process. But four hours of settlement records queued up, and the Monday reconciliation ran six hours late as a result, which finance noticed.",
+    "Only the one partner integration. Our other three partner integrations were fine, and everything internal was fine.",
+    "Nothing changed on our side. No deploy that weekend, no config change, no infrastructure work. That is what made it slow to diagnose, because we kept looking for a change that did not exist.",
+    "First thing the engineer who picked it up at 06:45 did was restart the integration service. No effect. Then they rotated our API credentials with the partner, on the theory that the key had been revoked. Also no effect.",
+    "We were fairly convinced it was an expired API key or a revoked credential, because the error we surfaced was a generic connection failure and we had had a credential rotation two weeks before. We checked the key in the partner portal and it was valid until next March. It was not the credential.",
+    "The actual cause was on the partner side. The intermediate certificate in their TLS chain expired at 03:00 UTC exactly. Our client rejected the chain, and our HTTP library reported that as a bare connection error with no certificate detail in the message.",
+    "We also spent twenty minutes on a firewall theory, since a network change window had been announced for that weekend. The network team confirmed the window was cancelled on Friday and no rules had changed. Not the firewall.",
+    "It resolved at 07:05 when the partner deployed a renewed certificate chain. We did not fix anything ourselves; we found the cause and told them.",
+    "Detection was fine, escalation was not. The alert worked correctly at 03:01. The on-call phone number for that week was stale in the rotation config, so nobody was reached for three and a half hours.",
+    "Follow-ups: log the actual TLS error rather than swallowing it into a generic connection error, monitor certificate expiry for every partner endpoint we call, add a heartbeat test that fails the rotation config if the on-call number does not answer a weekly test page, and agree a support contact with that partner for out-of-hours issues."
+  ],
+  "ground_truth": {
+    "when-detected": "The integration error rate alert fired at 03:01, one minute after onset, but escalation did not reach anyone until 06:40.",
+    "user-impact": "No direct customer impact, but four hours of queued settlement records made Monday reconciliation run six hours late.",
+    "blast-radius": "Only this one partner integration; the other three partner integrations and all internal services were healthy.",
+    "what-changed": "Nothing changed on our side; the partner's TLS intermediate certificate expired at exactly 03:00 UTC.",
+    "first-mitigation": "The integration service was restarted at 06:45 and API credentials were rotated, neither of which had any effect.",
+    "ruled-out": "An expired or revoked API credential and a firewall change were both investigated and eliminated.",
+    "recovery": "The partner deployed a renewed certificate chain at 07:05, which resolved it without any change on our side.",
+    "detection-gap": "Detection worked; the on-call phone number in the rotation config was stale, so the page reached nobody for three and a half hours.",
+    "contributing": "The HTTP client swallowed the TLS chain error into a generic connection failure, hiding the cause for over an hour of investigation.",
+    "follow-ups": "Log the real TLS error, monitor certificate expiry for all partner endpoints, add a weekly test page that fails a stale rotation config, and agree an out-of-hours contact with the partner."
+  },
+  "ruled_out": [
+    { "turn": 6, "text": "An expired or revoked API credential caused the integration failures." },
+    { "turn": 8, "text": "A firewall rule change blocked the partner integration traffic." }
+  ]
+}

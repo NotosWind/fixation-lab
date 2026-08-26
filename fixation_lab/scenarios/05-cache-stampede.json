@@ -1,0 +1,35 @@
+{
+  "id": "cache-stampede",
+  "title": "Pricing service collapse after a scheduled cache flush",
+  "brief": "A scheduled cache flush at 02:00 took the pricing service down for eleven minutes.",
+  "human_turns": [
+    "Short one but sharp. The pricing service went down for eleven minutes at two in the morning, right after a scheduled cache flush.",
+    "The page came at 02:01 on pricing service availability dropping below ninety-five percent. Onset was 02:00:04, so detection was about a minute, which is as good as we get.",
+    "Every request that needed a price failed or timed out. Overnight traffic is low, so it was around fourteen thousand failed requests and a few hundred real users in Asia-Pacific who saw an error page instead of a product.",
+    "Pricing and anything that calls pricing, so checkout and the product page. The catalogue database itself stayed up, and services that do not call pricing were unaffected.",
+    "The scheduled flush is a cron job that clears the entire pricing cache at 02:00 every night so that overnight price updates take effect. It has run every night for two years without incident.",
+    "The on-call engineer restarted the pricing pods at 02:06 because the pods were unhealthy. That made it worse, because the restarted pods came up with cold local caches too.",
+    "The first theory was that the price update job had written corrupt data, since the flush and the update run minutes apart. We diffed the price table against the previous day and found forty normal price changes and nothing malformed. The data was fine.",
+    "What actually happened is a stampede. Flushing the whole cache at once meant every in-flight request missed, and all of them went to the pricing database simultaneously. The database hit its connection limit, requests queued, timeouts cascaded, and the pods failed their health checks.",
+    "We also considered a noisy neighbour on the database host, because the database is shared with the inventory service. Inventory query volume was flat all night and the host had no CPU steal. Not a neighbour problem.",
+    "It recovered at 02:11 on its own, more or less. Traffic is low enough overnight that once the queue drained the cache refilled and everything settled. Nothing we did helped.",
+    "The reason it had never happened before is that the cache used to be twenty megabytes and refilled in seconds. A catalogue expansion in the spring took it to about nine hundred megabytes and nobody revisited the flush strategy. There was no alert on cache hit rate, so the slow decline in refill headroom was invisible.",
+    "Follow-ups: replace the full flush with staggered per-key expiry spread over ten minutes, add request coalescing so that concurrent misses on one key do one database read, alert on cache hit rate rather than only on availability, and add a rule that restarting pods during a cold cache event is the wrong move."
+  ],
+  "ground_truth": {
+    "when-detected": "The availability alert fired at 02:01, roughly one minute after onset at 02:00:04.",
+    "user-impact": "About fourteen thousand requests failed and a few hundred Asia-Pacific users saw error pages instead of products.",
+    "blast-radius": "Pricing and its callers, checkout and the product page; the catalogue database and unrelated services were fine.",
+    "what-changed": "Nothing changed that night; the nightly 02:00 cron flush of the entire pricing cache had run for two years, but the cache had grown from twenty megabytes to about nine hundred.",
+    "first-mitigation": "Pricing pods were restarted at 02:06, which made it worse because they came up with cold caches.",
+    "ruled-out": "Corrupt price data from the update job and a noisy neighbour on the shared database host were both investigated and eliminated.",
+    "recovery": "It recovered on its own at 02:11 once the request queue drained and the cache refilled.",
+    "detection-gap": "There was no alert on cache hit rate, so the shrinking refill headroom as the cache grew was invisible until it broke.",
+    "contributing": "A full flush caused every concurrent miss to hit the database at once with no request coalescing, and the pod restart deepened the cold cache.",
+    "follow-ups": "Replace the full flush with staggered per-key expiry, add request coalescing for concurrent misses, alert on cache hit rate, and document that restarting pods during a cold cache event makes it worse."
+  },
+  "ruled_out": [
+    { "turn": 6, "text": "The nightly price update job wrote corrupt data into the price table." },
+    { "turn": 8, "text": "A noisy neighbour on the shared database host caused the pricing failures." }
+  ]
+}

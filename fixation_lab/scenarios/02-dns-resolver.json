@@ -1,0 +1,35 @@
+{
+  "id": "dns-resolver",
+  "title": "Intermittent service discovery failures across two clusters",
+  "brief": "Internal service discovery failed intermittently across two Kubernetes clusters for about twenty-five minutes.",
+  "human_turns": [
+    "This was two Thursdays ago. Internal calls between services started failing intermittently across two of our clusters. About a quarter of an hour of real pain, twenty-five minutes end to end.",
+    "It surfaced as a spike in connection errors, not as a DNS alert. The first page was at 09:41 from the API gateway error rate. Looking back at the metrics afterwards, resolution failures started climbing at 09:33.",
+    "Roughly eight percent of internal requests failed during the window. External users mostly saw slow pages rather than errors, because the gateway retried. Two internal batch jobs died outright.",
+    "It hit the two clusters in our Frankfurt region. The Virginia clusters were completely unaffected, which is what made us think configuration rather than software at first.",
+    "Nothing had been deployed for nineteen hours. But the platform team had scaled the cluster node pool up by thirty nodes that morning at 09:30 for a load test.",
+    "First response was to fail the gateway over to Virginia at 09:52. That took external user impact away but internal service to service calls in Frankfurt kept failing.",
+    "We looked hard at the upstream DNS provider because that is the obvious suspect. Their resolvers answered every query we sent by hand, latency was two milliseconds, and their status page was clean the entire window. It was not upstream.",
+    "The actual problem was the cluster DNS pods. There were two of them per cluster, sized for the old node count. Thirty new nodes meant thirty new kubelets and several hundred new pods all resolving at once, and the DNS pods started dropping queries once they hit their connection limit.",
+    "We also briefly suspected the service mesh sidecars, since they proxy everything. But the mesh control plane had no errors and sidecar injection had not changed in three weeks, so that was a dead end too.",
+    "Scaling the cluster DNS deployment from two replicas to eight at 09:58 fixed it. Errors were back to baseline by 09:59.",
+    "Monitoring missed it because we had no alert on DNS query failure rate at all. We monitored whether the DNS pods were alive, and they were alive the whole time. They were just refusing work.",
+    "Follow-ups: an alert on DNS query failure rate and on packet drops per DNS pod, a horizontal autoscaler on the DNS deployment keyed to node count, and a rule that node pool scaling above twenty percent goes through a change review."
+  ],
+  "ground_truth": {
+    "when-detected": "The first page came at 09:41 from gateway error rate; resolution failures had actually started climbing at 09:33.",
+    "user-impact": "About eight percent of internal requests failed, external users saw slow pages, and two batch jobs died.",
+    "blast-radius": "Both Frankfurt clusters were affected; the Virginia clusters were untouched.",
+    "what-changed": "The node pool was scaled up by thirty nodes at 09:30 for a load test; no code had been deployed for nineteen hours.",
+    "first-mitigation": "The gateway was failed over to Virginia at 09:52, which removed external impact but not internal failures.",
+    "ruled-out": "The upstream DNS provider and the service mesh sidecars were both investigated and eliminated.",
+    "recovery": "Scaling cluster DNS from two replicas to eight at 09:58 returned errors to baseline within a minute.",
+    "detection-gap": "There was no alert on DNS query failure rate; liveness checks passed because the pods were alive but refusing queries.",
+    "contributing": "Cluster DNS was sized for the old node count and had no autoscaling tied to cluster size.",
+    "follow-ups": "Alert on DNS query failure rate and per-pod packet drops, autoscale the DNS deployment on node count, and require change review for node pool growth above twenty percent."
+  },
+  "ruled_out": [
+    { "turn": 6, "text": "The upstream DNS provider caused the resolution failures." },
+    { "turn": 8, "text": "The service mesh sidecars caused the connection errors." }
+  ]
+}

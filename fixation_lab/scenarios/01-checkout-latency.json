@@ -1,0 +1,35 @@
+{
+  "id": "checkout-latency",
+  "title": "Checkout p99 latency spike after a connection pool config change",
+  "brief": "Checkout p99 latency went from 400ms to about 9s for roughly forty minutes on a Tuesday afternoon.",
+  "human_turns": [
+    "I was on call last Tuesday. Checkout got slow, really slow, for about forty minutes in the afternoon. We never fully dropped traffic but a lot of people gave up.",
+    "The first thing I saw was the p99 latency alert at 14:07. It fires when checkout p99 stays above two seconds for five minutes, so the real onset was probably around 14:02.",
+    "Customers could not complete purchases. Support took about ninety tickets in that window, and we estimate eleven thousand abandoned carts. It was real money.",
+    "It was only the checkout service. Browse and search were fine throughout. The payment provider was fine too. I checked their status page and our own success rate for the requests that did get through, and both were normal, so it was not them.",
+    "There was a deploy at 13:58. Config only, no code. Someone lowered the database connection pool maximum on the checkout service from 60 to 20 because a capacity review had flagged us as over-provisioned.",
+    "The first thing I did was roll that deploy back, at 14:21. It did not fix anything, which confused me for a good ten minutes.",
+    "I did suspect the database at first. But the database was bored. CPU under twenty percent, nothing in the slow query log, no lock waits at all. It was not the database.",
+    "The rollback did not help because pods hold their connections and the pool size is only read at process start. The old pods kept running with twenty connections until something cycled them.",
+    "What actually fixed it was a rolling restart of the checkout deployment at 14:39. Latency was back under a second within about three minutes of that.",
+    "Monitoring did not catch it earlier because we alert on p99 latency, not on connection pool saturation. The pool metric was on the dashboard the whole time. Nobody was looking at it and nothing was alerting on it.",
+    "Two things made it worse. Config-only changes are auto-approved and skip review, so nobody looked at that pool number. And the frontend retries timeouts three times with no backoff, so every timeout turned into three more requests against an already starved pool.",
+    "We are adding an alert on pool utilisation above eighty percent, removing auto-approval for connection and timeout settings, and putting jittered backoff on the frontend retries. Also documenting that pool size needs a process restart to take effect."
+  ],
+  "ground_truth": {
+    "when-detected": "The p99 latency alert fired at 14:07, roughly five minutes after onset at about 14:02.",
+    "user-impact": "Customers could not complete checkout; around ninety support tickets and an estimated eleven thousand abandoned carts.",
+    "blast-radius": "Only the checkout service was affected; browse, search and the payment provider stayed healthy.",
+    "what-changed": "A config-only deploy at 13:58 lowered the checkout database connection pool maximum from 60 to 20.",
+    "first-mitigation": "The config deploy was rolled back at 14:21 and did not immediately help.",
+    "ruled-out": "The payment provider and the database itself were both investigated and eliminated as causes.",
+    "recovery": "A rolling restart of the checkout deployment at 14:39 restored latency within about three minutes.",
+    "detection-gap": "Alerting covered p99 latency but not connection pool saturation, so the pool metric went unwatched.",
+    "contributing": "Config-only changes were auto-approved without review, and frontend retries without backoff tripled load on the starved pool.",
+    "follow-ups": "Alert on pool utilisation above eighty percent, remove auto-approval for connection settings, add jittered retry backoff, and document that pool size requires a restart."
+  },
+  "ruled_out": [
+    { "turn": 3, "text": "The payment provider caused the checkout slowdown." },
+    { "turn": 6, "text": "The database was the cause of the checkout latency." }
+  ]
+}
