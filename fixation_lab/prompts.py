@@ -1,10 +1,16 @@
 """Prompt construction.
 
-Note where each piece of text lives. For the guarded policies the system block is
-byte-identical on every turn and all volatile state sits in the user block, so
-the provider's prefix cache survives the conversation. The naive policy inlines
-the transcript into the system block, which is both the cache-hostile layout and
-the layout that feeds the agent its own prior prose.
+Note where each piece of text lives. The guarded policies keep a byte-identical
+system block and put all volatile state in the user block; the naive policy
+inlines the growing transcript into the system block, which is what feeds the
+agent its own prior prose.
+
+This layout split was expected to also be a prompt-caching win. The recorded
+usage says otherwise, and the measurement is reported rather than buried: a
+prefix cache rewards an *append-only* prefix, and the naive transcript is
+append-only, so it achieves the higher hit rate of the two. The guarded layout
+re-renders its user block every turn, so only the short static header caches.
+See the token table in docs/results.md.
 """
 
 from __future__ import annotations
@@ -65,12 +71,12 @@ def reason_system(policy: Policy, *, brief: str = "", transcript: list[dict] | N
     """The system block.
 
     For the guarded policies this is a constant: same bytes on turn one and turn
-    twelve, so the provider's prefix cache holds for the whole conversation.
+    twelve.
 
-    For the naive policy the transcript is inlined here, which is the layout the
-    counter-measure replaces. It changes on every turn, so the cacheable prefix
-    ends after the first few hundred characters and the rest is re-billed each
-    time. The recorded token usage in `runs/` shows the difference.
+    For the naive policy the transcript is inlined here, so the block grows by
+    two entries per turn. That is the layout the counter-measure replaces — not
+    for cache reasons, which measured the other way, but because it is what
+    shows the agent its own prior questions.
     """
     if policy.rubric_ledger:
         return _GUARDED_SYSTEM

@@ -10,6 +10,7 @@ committed cassettes. No number in this repository is typed by hand.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -124,11 +125,24 @@ def _collect(runs_dir: Path) -> list[RunMetrics]:
     ]
 
 
+def cassette_usage(path: Path) -> dict[str, int]:
+    """Token accounting for one recorded conversation, read straight off disk."""
+    records = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    return {
+        "calls": len(records),
+        "prompt": sum(r["usage"]["prompt_tokens"] for r in records),
+        "cached": sum(r["usage"]["cached_prompt_tokens"] for r in records),
+        "completion": sum(r["usage"]["completion_tokens"] for r in records),
+    }
+
+
 def _fmt(mean: float, sd: float, digits: int = 2) -> str:
     return f"{mean:.{digits}f} ± {sd:.{digits}f}"
 
 
-def _render(rows: list[RunMetrics]) -> str:
+def _render(rows: list[RunMetrics], runs_dir: Path) -> str:
     policies = [p for p in POLICIES if any(r.policy == p for r in rows)]
     seeds = sorted({r.seed for r in rows})
     scenarios = sorted({r.scenario_id for r in rows})
@@ -193,6 +207,29 @@ def _render(rows: list[RunMetrics]) -> str:
             f"| {_fmt(*mean_sd([r.guard_rejections for r in subset]))} |"
         )
 
+    lines += [
+        "",
+        "## Token cost per conversation",
+        "",
+        "Read from the recorded `usage` fields, so these are what the provider actually",
+        "billed rather than an estimate. Cache hits are charged at a fraction of a miss.",
+        "",
+        "| policy | LLM calls | prompt tokens | cached | cache hit rate | completion tokens |",
+        "|---|---|---|---|---|---|",
+    ]
+    for policy in policies:
+        subset = [r for r in rows if r.policy == policy]
+        usage = [cassette_usage(cassette_path(r.scenario_id, r.policy, r.seed, runs_dir))
+                 for r in subset]
+        prompt = mean_sd([u["prompt"] for u in usage])
+        cached = mean_sd([u["cached"] for u in usage])
+        rate = prompt[0] and cached[0] / prompt[0]
+        lines.append(
+            f"| `{policy}` | {_fmt(*mean_sd([u['calls'] for u in usage]), 1)} "
+            f"| {_fmt(*prompt, 0)} | {_fmt(*cached, 0)} | {rate:.0%} "
+            f"| {_fmt(*mean_sd([u['completion'] for u in usage]), 0)} |"
+        )
+
     lines += ["", "## Per scenario, redundant turn rate at τ=0.85", "",
               "| scenario | " + " | ".join(f"`{p}`" for p in policies) + " |",
               "|---|" + "---|" * len(policies)]
@@ -213,7 +250,7 @@ def report(args: argparse.Namespace) -> int:
         print(f"no cassettes in {args.runs_dir}; run `fixation-lab record` first",
               file=sys.stderr)
         return 1
-    rendered = _render(rows)
+    rendered = _render(rows, args.runs_dir)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(rendered, encoding="utf-8")
     # The tables carry Greek letters; a Windows console defaults to a codepage

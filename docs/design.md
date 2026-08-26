@@ -36,40 +36,58 @@ One LangGraph state graph, four nodes:
 
 ```
                     ┌──────────┐
-   human turn ─────►│ retrieve │  Qdrant: relevant facts + open unknowns
+   human turn ─────►│  ingest  │  extract facts from the answer → dedup → Qdrant,
+                    └────┬─────┘  close the checklist items it answers
+                         ▼
+                    ┌──────────┐
+                    │ retrieve │  Qdrant: relevant facts + everything ruled out
                     └────┬─────┘
                          ▼
                     ┌──────────┐
-                    │  reason  │  LLM → {question, targets_unknown, hypothesis}
+                    │  reason  │  LLM → {question, targets, hypothesis, conclude}
                     └────┬─────┘
                          ▼
                     ┌──────────┐   fixated?  ──┐
                     │  guard   │───────────────┘ retry with exhausted topics named
-                    └────┬─────┘   → otherwise fall through            (max 2)
+                    └────┬─────┘   → otherwise emit                    (max 2)
                          ▼
-                    ┌──────────┐
-                    │  commit  │  extract facts from the human turn → dedup →
-                    └──────────┘  Qdrant, close covered unknowns
+                        END
 ```
 
 `guard → reason` is a conditional edge back into the graph. It is the only cycle
 and it exists for a reason, rather than as a demonstration that LangGraph
 supports cycles.
 
-## 4. The two policies
+Ingest runs first rather than last. The engineer's answer to the previous
+question has to be in the store *before* this turn retrieves, or the agent can
+ask for something it was told one turn ago — which is the failure being measured.
 
-The naive and guarded agents are **the same graph parameterised by a `Policy`
-object**, not two implementations. Anything else makes the comparison unfalsifiable:
-a reader cannot tell whether a difference came from the counter-measures or from
+Ingest runs for every policy, naive included. For the guarded policies it is
+memory; for naive it is instrumentation, because coverage has to be comparable
+across arms and the naive prompt never reads the store.
+
+## 4. The three policies
+
+The agents are **the same graph parameterised by a `Policy` object**, not
+separate implementations. Anything else makes the comparison unfalsifiable: a
+reader cannot tell whether a difference came from the counter-measures or from
 incidental differences between two hand-written agents.
 
-| | `naive` | `guarded` |
-|---|---|---|
-| Memory in the prompt | raw transcript, including the agent's own prior turns | extracted facts only; the agent never sees its own prose |
-| Objective | one static string, re-injected every turn, never completable | decomposed into `unknowns`, each closed by a fact; only open ones are shown |
-| `guard` node | bypassed | novelty gate over embeddings + explicit exhausted-topic list |
-| Right to not ask | none — must produce a question every turn | may advance phase or conclude the debrief |
-| Prompt layout | state inlined into the system block | deterministic system block, volatile state in the user block |
+| | `naive` | `memory_only` | `guarded` |
+|---|---|---|---|
+| Memory in the prompt | raw transcript, including the agent's own prior turns | extracted facts only | extracted facts only |
+| Objective | one static string, re-injected every turn, never completable | decomposed into checklist items that close as they are answered | same |
+| `guard` node | bypassed | bypassed | novelty gate + exhausted-topic list |
+| Right to not ask | none — must produce a question every turn | may conclude the debrief | may conclude the debrief |
+| Prompt layout | transcript inlined into the system block | deterministic system block, volatile state in the user block | same |
+
+`memory_only` is the **ablation**, and it is the most important column. The
+guarded policy's runtime gate optimises a quantity adjacent to the headline
+metric, so a comparison of `guarded` against `naive` alone would not distinguish
+a real effect from an agent being graded on what it was tuned for. `memory_only`
+applies every counter-measure *except* the gate. Whatever improvement it shows
+is attributable to the memory redesign, which nothing in the metric rewards
+directly.
 
 Each row is a root cause carried over from a production incident-agent
 investigation, restated on a neutral domain:
@@ -81,9 +99,12 @@ investigation, restated on a neutral domain:
   the engine of fixation, not a side effect of it.
 - **Forced reply.** With no legal way to say "nothing further here", an agent
   with nothing new converts that into a restatement of its goal.
-- **Cache-hostile prompt layout.** Mutable state in the system block breaks the
-  prefix cache every turn, which is a cost problem rather than a quality one, but
-  it is fixed by the same restructuring and is visible in Langfuse.
+- **Prompt layout.** Mutable state in the system block was expected to break the
+  prefix cache and cost money. It was the one prediction the measurement
+  contradicted: a prefix cache rewards an append-only prefix, and a growing
+  transcript is append-only, so the naive layout caches *better*. The layout
+  change is kept because it is what stops the agent seeing its own prose; the
+  cost claim is retracted and the token table reports the actual figures.
 
 ## 5. Metrics
 
@@ -112,11 +133,12 @@ threshold is meaningful.
 ### Repetition and spread
 
 LLM output is non-deterministic, so a single run per scenario is a sample, not a
-measurement. The suite runs **6 scenarios × 2 policies × 5 seeds = 60
-conversations**. The README reports mean ± standard deviation, and — because the
-two policies see byte-identical human turns — the **paired** result: in how many
-of the 30 (scenario, seed) pairs the guarded policy scored better. A paired count
-is the stronger statement, since it does not depend on cross-scenario variance.
+measurement. The suite runs **6 scenarios × 3 policies × 5 seeds = 90
+conversations**. The README reports mean ± standard deviation, and — because
+every policy sees byte-identical human turns — the **paired** result: in how many
+of the 30 (scenario, seed) pairs a policy scored better than `naive`. A paired
+count is the stronger statement, since it cancels between-scenario variance
+entirely.
 
 ## 6. Reproducibility
 
@@ -162,10 +184,14 @@ deeply, but the standard path should be present too.
 
 ## 8. Tracing
 
-Langfuse wraps the graph nodes and the LLM calls, attributing token counts and
-cost to prompt sections so the caching claim in §4 is observable rather than
-asserted. It activates when keys are present and degrades to a no-op decorator
-otherwise; nothing in the test path depends on it.
+Langfuse wraps the graph nodes and the LLM calls, so per-node latency and the
+token split between prompt sections are observable on a live run. It activates
+when keys are present and degrades to a no-op decorator otherwise; nothing in the
+test path depends on it.
+
+Token accounting for the reported results does not go through Langfuse. Every
+completion's `usage` is written into the cassette, so the cost table is
+recomputable offline from the committed runs like everything else.
 
 ## 9. Scope
 
@@ -188,3 +214,8 @@ collection, streaming, or provider support beyond the two behind the interface.
 - Six scenarios is a small sample even with five seeds each.
 - The guarded policy costs more per turn: fact extraction is a second LLM call,
   and guard retries occasionally add a third.
+- Putting the checklist in the prompt introduces a repetition source of its own —
+  the model sometimes returns a checklist item's wording verbatim, and two turns
+  that do so are identical strings. This was visible in a pilot run before the
+  full sweep and deliberately left unfixed: tuning the prompt against a metric
+  after reading the metric is how a result stops meaning anything.
