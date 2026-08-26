@@ -8,6 +8,7 @@ anyone without a key, which is the opposite of the point.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -36,6 +37,10 @@ class FastEmbedEmbedder:
         self._model = None
         self._cache: dict[str, np.ndarray] = {}
         self._dim: int | None = None
+        # Recording runs conversations concurrently and shares one model across
+        # them. Encoding is microseconds next to an API call, so serialising it
+        # costs nothing and avoids loading the model once per worker.
+        self._lock = threading.Lock()
 
     def _ensure_model(self):
         if self._model is None:
@@ -51,12 +56,13 @@ class FastEmbedEmbedder:
         return self._dim
 
     def embed(self, texts: Sequence[str]) -> list[np.ndarray]:
-        missing = [t for t in dict.fromkeys(texts) if t not in self._cache]
-        if missing:
-            model = self._ensure_model()
-            for text, vector in zip(missing, model.embed(missing), strict=True):
-                self._cache[text] = np.asarray(vector, dtype=np.float32)
-        return [self._cache[t] for t in texts]
+        with self._lock:
+            missing = [t for t in dict.fromkeys(texts) if t not in self._cache]
+            if missing:
+                model = self._ensure_model()
+                for text, vector in zip(missing, model.embed(missing), strict=True):
+                    self._cache[text] = np.asarray(vector, dtype=np.float32)
+            return [self._cache[t] for t in texts]
 
     def embed_one(self, text: str) -> np.ndarray:
         return self.embed([text])[0]

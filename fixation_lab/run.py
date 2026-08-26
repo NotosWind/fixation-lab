@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .config import load_settings
@@ -20,7 +21,7 @@ from .llm import RecordingClient, ReplayClient, build_live_client
 from .memory import FactStore
 from .metrics import TAU_SWEEP, RunMetrics, evaluate, mean_sd, paired_comparison
 from .policy import POLICIES
-from .scenarios import Scenario, load_scenarios
+from .scenarios import Scenario, load_scenario, load_scenarios
 
 RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
 RESULTS_PATH = Path(__file__).resolve().parent.parent / "docs" / "results.md"
@@ -31,13 +32,32 @@ def cassette_path(scenario_id: str, policy: str, seed: int, runs_dir: Path = RUN
     return runs_dir / f"{scenario_id}__{policy}__s{seed}.jsonl"
 
 
-def _deps(llm, embedder, policy_name: str, qdrant_url: str | None) -> Deps:
+def _deps(llm, embedder, policy_name: str, qdrant_url: str | None,
+          collection: str = "debrief_facts") -> Deps:
     return Deps(
         llm=llm,
-        store=FactStore(embedder, url=qdrant_url),
+        store=FactStore(embedder, url=qdrant_url, collection=collection),
         embedder=embedder,
         policy=POLICIES[policy_name],
     )
+
+
+def _record_one(scenario: Scenario, policy_name: str, seed: int, settings, embedder,
+                runs_dir: Path) -> str:
+    """Record one conversation, publishing the cassette only if it completes.
+
+    A half-written cassette would fail replay in a way that looks like a prompt
+    change rather than an interrupted run, so it is written aside and renamed
+    into place at the end.
+    """
+    path = cassette_path(scenario.id, policy_name, seed, runs_dir)
+    partial = path.with_suffix(".jsonl.part")
+    client = RecordingClient(build_live_client(settings, seed=seed), partial)
+    # Concurrent runs must not share a collection, and the name is the run's own.
+    deps = _deps(client, embedder, policy_name, settings.qdrant_url, collection=path.stem)
+    run_conversation(scenario, deps, seed=seed)
+    partial.replace(path)
+    return path.name
 
 
 def record(args: argparse.Namespace) -> int:
@@ -46,35 +66,62 @@ def record(args: argparse.Namespace) -> int:
     scenarios = [s for s in load_scenarios() if args.scenario in (None, s.id)]
     policies = [args.policy] if args.policy else list(POLICIES)
 
-    for scenario in scenarios:
-        for policy_name in policies:
-            for seed in range(args.seeds):
-                path = cassette_path(scenario.id, policy_name, seed, args.runs_dir)
-                print(f"recording {path.name} ...", flush=True)
-                client = RecordingClient(
-                    build_live_client(settings, seed=seed), path
-                )
-                deps = _deps(client, embedder, policy_name, settings.qdrant_url)
-                run_conversation(scenario, deps, seed=seed)
-    return 0
+    jobs = [
+        (scenario, policy_name, seed)
+        for scenario in scenarios
+        for policy_name in policies
+        for seed in range(args.seeds)
+    ]
+    print(f"recording {len(jobs)} conversations with {args.workers} workers", flush=True)
+
+    failures = 0
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        futures = {
+            pool.submit(_record_one, scenario, policy, seed, settings, embedder, args.runs_dir):
+            (scenario.id, policy, seed)
+            for scenario, policy, seed in jobs
+        }
+        for done, future in enumerate(as_completed(futures), start=1):
+            label = futures[future]
+            try:
+                name = future.result()
+            except Exception as error:
+                # One bad conversation must not abandon the other eighty-nine.
+                failures += 1
+                print(f"[{done}/{len(jobs)}] FAILED {label}: {error}", file=sys.stderr, flush=True)
+            else:
+                print(f"[{done}/{len(jobs)}] {name}", flush=True)
+
+    if failures:
+        print(f"{failures} conversations failed and were not written", file=sys.stderr)
+    return 1 if failures else 0
 
 
-def replay_all(runs_dir: Path = RUNS_DIR) -> list[tuple[ConversationResult, Scenario]]:
-    embedder = FastEmbedEmbedder()
-    scenarios = {s.id: s for s in load_scenarios()}
-    out: list[tuple[ConversationResult, Scenario]] = []
-    for path in sorted(runs_dir.glob("*.jsonl")):
-        scenario_id, policy_name, seed_token = path.stem.split("__")
-        scenario = scenarios[scenario_id]
-        deps = _deps(ReplayClient(path), embedder, policy_name, None)
-        result = run_conversation(scenario, deps, seed=int(seed_token.lstrip("s")))
-        out.append((result, scenario))
-    return out
+def replay_one(path: Path, embedder=None) -> tuple[ConversationResult, Scenario]:
+    """Re-run one recorded conversation from its cassette.
+
+    The graph is deterministic given the same completions, so this reproduces the
+    original run exactly — including which drafts the guard rejected.
+    """
+    embedder = embedder or FastEmbedEmbedder()
+    scenario_id, policy_name, seed_token = path.stem.split("__")
+    scenario = load_scenario(scenario_id)
+    deps = _deps(ReplayClient(path), embedder, policy_name, None)
+    return run_conversation(scenario, deps, seed=int(seed_token.lstrip("s"))), scenario
+
+
+def replay_all(runs_dir: Path = RUNS_DIR, embedder=None
+               ) -> list[tuple[ConversationResult, Scenario]]:
+    embedder = embedder or FastEmbedEmbedder()
+    return [replay_one(path, embedder) for path in sorted(runs_dir.glob("*.jsonl"))]
 
 
 def _collect(runs_dir: Path) -> list[RunMetrics]:
     embedder = FastEmbedEmbedder()
-    return [evaluate(result, scenario, embedder) for result, scenario in replay_all(runs_dir)]
+    return [
+        evaluate(result, scenario, embedder)
+        for result, scenario in replay_all(runs_dir, embedder)
+    ]
 
 
 def _fmt(mean: float, sd: float, digits: int = 2) -> str:
@@ -169,6 +216,10 @@ def report(args: argparse.Namespace) -> int:
     rendered = _render(rows)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(rendered, encoding="utf-8")
+    # The tables carry Greek letters; a Windows console defaults to a codepage
+    # that cannot encode them and would abort the command on the last line.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(rendered)
     print(f"written to {args.out}", file=sys.stderr)
     return 0
@@ -183,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--policy", default=None, choices=sorted(POLICIES))
     rec.add_argument("--seeds", type=int, default=DEFAULT_SEEDS)
     rec.add_argument("--runs-dir", type=Path, default=RUNS_DIR)
+    rec.add_argument("--workers", type=int, default=6,
+                     help="conversations in flight at once; each is internally sequential")
     rec.set_defaults(func=record)
 
     rep = sub.add_parser("report", help="replay cassettes and regenerate the results table")

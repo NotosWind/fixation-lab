@@ -54,7 +54,9 @@ class OpenAICompatClient:
                  seed: int | None = None) -> None:
         from openai import OpenAI
 
-        self._client = OpenAI(api_key=api_key, base_url=base_url)
+        # A recording sweep is thousands of sequential calls; a single transient
+        # 5xx should not cost the whole conversation.
+        self._client = OpenAI(api_key=api_key, base_url=base_url, max_retries=5, timeout=120.0)
         self._model = model
         self._temperature = temperature
         self._seed = seed
