@@ -17,3 +17,4 @@ dist/
 temp_test_run_data.json
 qdrant_storage/
 .local_qdrant/
+.fastembed_cache/
