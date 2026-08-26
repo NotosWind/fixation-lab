@@ -1,11 +1,11 @@
 # fixation-lab
 
 A conversational agent that runs a blameless incident debrief — and a measurement
-of how much it talks in circles, before and after four counter-measures.
+of how much it talks in circles, before and after the counter-measures.
 
-Same graph, same scripted interviewee, same seeds. Only the memory design
-changes. Every number below is recomputed from committed transcripts by `pytest`,
-with no API key.
+Same graph, same scripted interviewee, same seeds; only the policy changes. Every
+number below is recomputed from committed transcripts by `pytest` — no API key,
+no running service, no Docker.
 
 ---
 
@@ -118,11 +118,15 @@ inputs, over the 30 (scenario, seed) pairs at τ=0.85: `guarded` beats `naive` i
 ### How to read this
 
 **Discount the guarded column on the headline metric.** The guard rejects drafts
-that are too close to earlier ones, so of course it scores well on a metric that
-counts drafts too close to earlier ones. The number that carries weight is
-`memory_only`: **0.38 → 0.22 at τ=0.85, a 42% reduction with the gate switched
-off**, from the memory redesign alone. The further drop to 0.01 is real but
-partly definitional.
+too close to earlier ones, so of course it scores well on a metric that counts
+drafts too close to earlier ones — and its threshold, 0.85, is one of the sweep
+points. Treat that cell as an upper bound, not as evidence.
+
+The number that carries weight is `memory_only`: **0.38 → 0.22 at τ=0.85, a 42%
+reduction with the gate switched off**, from the memory redesign alone. The
+`guarded` figures at τ=0.75 and τ=0.80 are also worth more than the τ=0.85 one,
+since a gate at 0.85 cannot have caught everything a looser threshold counts —
+and there it still runs 0.59 and 0.28 against naive's 0.85 and 0.64.
 
 **The guard contributes nothing to the failure that matters most.** Re-proposing
 an eliminated cause falls from 1.83 to 0.80 per conversation — and `guarded` and
@@ -184,8 +188,12 @@ gains over `naive` is attributable to the memory redesign alone.
 **The threshold is swept, not chosen.** `redundant_turn_rate` depends on a cosine
 threshold, and any single value is arbitrary. It is reported at four. The claim
 is that the ordering holds across the sweep — not that some number at some
-threshold is meaningful. The guard's runtime threshold is a separate constant, so
-the agent is never graded at exactly the threshold it was tuned against.
+threshold is meaningful.
+
+The sweep does not launder the guard, and the README does not pretend otherwise:
+the guard's runtime threshold is 0.85, the same as one of the sweep points, and
+moving it would be cosmetic because a gate built on the same similarity function
+correlates with the metric at every threshold. That is what the ablation is for.
 
 **Comparison is paired, and coverage is reported next to repetition.** Both arms
 receive byte-identical human turns, so pairing on (scenario, seed) cancels
@@ -202,7 +210,8 @@ node order is load-bearing.
 JSONL cassette. `pytest` replays them, and replay is strict: it verifies that the
 prompt it is being asked to answer is the prompt that was recorded, so editing a
 prompt breaks replay loudly instead of quietly reporting stale figures. CI needs
-no secrets, no network, and no Docker.
+no secrets and no services — only enough network to install dependencies and
+fetch the embedding model, which it caches.
 
 **Embeddings are local.** Every similarity number here — the guard, dedup, the
 metric — comes from `bge-small-en-v1.5` running on CPU. Behind a paid endpoint,

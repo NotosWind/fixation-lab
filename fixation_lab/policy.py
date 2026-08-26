@@ -55,9 +55,9 @@ class Policy:
     every turn, so 'nothing further here' comes out as a restatement."""
 
     guard_threshold: float = 0.85
-    """Runtime gate. Held apart from the measurement thresholds on purpose — see
-    the note in metrics.py about not grading an agent on the quantity it
-    optimises."""
+    """Runtime gate. This is the same value as one of the measurement sweep
+    points, and deliberately not disguised: see the note in metrics.py on why
+    moving it would be cosmetic and why the ablation is the real control."""
 
     guard_retries: int = 2
     """After this many rejected drafts the turn is emitted anyway. The guard

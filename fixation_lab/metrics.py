@@ -17,9 +17,12 @@ the engineer eliminated.
 never repeats itself because it never pursues anything. A repetition number
 reported without a progress number is not evidence.
 
-The runtime gate uses `Policy.guard_threshold`; the metrics sweep `TAU_SWEEP`.
-They are separate constants so that the agent is never graded at exactly the
-threshold it was tuned against.
+Note what this does *not* fix. The guard's runtime threshold is 0.85, which is
+also one of the sweep points — and moving it would not help, because a novelty
+gate built on the same similarity function correlates with the metric at every
+threshold. No choice of constant removes that. The ablation does, which is why it
+is not optional, and why the `guarded` column on the headline metric should be
+read as an upper bound rather than as evidence.
 """
 
 from __future__ import annotations
